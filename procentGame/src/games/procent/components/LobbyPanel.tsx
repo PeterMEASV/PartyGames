@@ -1,3 +1,4 @@
+import { InviteLink } from '../../../shared/InviteLink.tsx'
 import { useState, type CSSProperties } from 'react'
 import type { RoomState } from '../game/types.ts'
 import type { GameActions } from '../game/useGameConnection.ts'
@@ -18,6 +19,7 @@ export function LobbyPanel({ room, actions }: LobbyPanelProps) {
       <section className="lobby-invite">
         <p className="muted">Invite people with this code</p>
         <p className="big-code">{room.code}</p>
+        <InviteLink basePath="/procent" code={room.code} gameName="Quick Procent" />
         <p className="muted">
           {room.players.length} of {room.maxPlayers} players
         </p>

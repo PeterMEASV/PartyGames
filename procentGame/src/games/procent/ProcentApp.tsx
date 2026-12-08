@@ -1,6 +1,7 @@
 import { Link } from 'react-router'
 import { RoomScreen } from './components/RoomScreen.tsx'
 import { JoinScreen } from '../../shared/JoinScreen.tsx'
+import { useRoomUrl } from '../../shared/useRoomUrl.ts'
 import { useGameConnection } from './game/useGameConnection.ts'
 
 /**
@@ -9,6 +10,7 @@ import { useGameConnection } from './game/useGameConnection.ts'
  */
 export function ProcentApp({ initialCode }: { initialCode?: string }) {
   const { status, room, error, resuming, dismissError, actions } = useGameConnection()
+  useRoomUrl('/procent', room?.code ?? null)
 
   return (
     <main className="app">
@@ -45,6 +47,7 @@ export function ProcentApp({ initialCode }: { initialCode?: string }) {
         </div>
       ) : (
         <JoinScreen
+          key={initialCode ?? ''}
           title="Quick Procent"
           tagline="One of you sees a secret number. Say one word. The others guess how high it was."
           busy={status !== 'connected'}

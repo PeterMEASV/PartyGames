@@ -2,6 +2,7 @@ import { Link } from 'react-router'
 import { RoomScreen } from './components/RoomScreen.tsx'
 import { usePrompterConnection } from './game/usePrompterConnection.ts'
 import { JoinScreen } from '../../shared/JoinScreen.tsx'
+import { useRoomUrl } from '../../shared/useRoomUrl.ts'
 
 /**
  * Prompter, mounted by the shell at /prompter. Owns its own hub connection; the shell only hands
@@ -9,6 +10,7 @@ import { JoinScreen } from '../../shared/JoinScreen.tsx'
  */
 export function PrompterApp({ initialCode }: { initialCode?: string }) {
   const { status, room, error, resuming, dismissError, actions } = usePrompterConnection()
+  useRoomUrl('/prompter', room?.code ?? null)
 
   return (
     <main className="app">
@@ -44,6 +46,7 @@ export function PrompterApp({ initialCode }: { initialCode?: string }) {
         </div>
       ) : (
         <JoinScreen
+          key={initialCode ?? ''}
           title="Prompter"
           tagline="Three tiny answers. One unhinged AI masterpiece."
           busy={status !== 'connected'}

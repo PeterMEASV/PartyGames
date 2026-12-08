@@ -2,6 +2,7 @@ import { Link } from 'react-router'
 import { RoomScreen } from './components/RoomScreen.tsx'
 import { useImpostorConnection } from './game/useImpostorConnection.ts'
 import { JoinScreen } from '../../shared/JoinScreen.tsx'
+import { useRoomUrl } from '../../shared/useRoomUrl.ts'
 
 /**
  * The Impostor, mounted by the shell at /impostor. Owns its own hub connection; the shell only
@@ -9,6 +10,7 @@ import { JoinScreen } from '../../shared/JoinScreen.tsx'
  */
 export function ImpostorApp({ initialCode }: { initialCode?: string }) {
   const { status, room, error, resuming, dismissError, actions } = useImpostorConnection()
+  useRoomUrl('/impostor', room?.code ?? null)
 
   return (
     <main className="app">
@@ -45,6 +47,7 @@ export function ImpostorApp({ initialCode }: { initialCode?: string }) {
         </div>
       ) : (
         <JoinScreen
+          key={initialCode ?? ''}
           title="The Impostor"
           tagline="Everyone answers the same question. One of you never saw it."
           busy={status !== 'connected'}
