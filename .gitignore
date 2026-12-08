@@ -1,0 +1,14 @@
+# .NET build output
+bin/
+obj/
+
+# Never commit connection strings or other secrets. The GameDb connection string
+# belongs in user secrets or the environment, not in a file in the repo.
+appsettings.*.local.json
+*.user
+.env
+.env.*
+
+# Node
+node_modules/
+dist/

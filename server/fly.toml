@@ -1,0 +1,35 @@
+# fly.toml app configuration file generated for friendship-game-server on 2026-09-13T22:45:04+02:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'friendship-game-server'
+primary_region = 'lhr'
+
+[build]
+
+[env]
+  # The origin the client is served from. SignalR sends credentials, so CORS needs the exact
+  # origin, not "*". Add AllowedClientOrigins__1 etc. for more (a custom domain, say).
+  AllowedClientOrigins__0 = 'https://friendship-game.fly.dev'
+
+# This app must run on exactly ONE machine. SignalR broadcasts only reach sockets on the same
+# process, so with two machines players split across them stop seeing each other's moves
+# (state looks right after a reload because that re-reads Postgres). `fly launch` creates two
+# machines by default; the machine count is not part of this file, so after launching run:
+#
+#   fly scale count 1 -a friendship-game-server
+#
+# Scaling out needs a SignalR backplane (Redis) first.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+[[vm]]
+  memory = '1gb'
+  cpus = 1
+  memory_mb = 1024

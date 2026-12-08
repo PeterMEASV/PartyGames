@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.claude/
+.idea/
+scripts/
+fly.toml
+Dockerfile
+.dockerignore
+*.md

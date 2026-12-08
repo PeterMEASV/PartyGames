@@ -1,0 +1,11 @@
+# Build output from local runs would otherwise be copied in and could shadow the container's own.
+**/bin/
+**/obj/
+
+# Editor and local-only files.
+.idea/
+.vs/
+*.user
+fly.toml
+Dockerfile
+.dockerignore
