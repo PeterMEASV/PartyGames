@@ -28,6 +28,9 @@ public readonly record struct GameResult(
 /// <summary>A rule that runs inside a locked room transaction on behalf of one player.</summary>
 public delegate Task<GameResult> RoomAction(NpgsqlConnection connection, NpgsqlTransaction transaction, Room room, Player me);
 
+/// <summary>A rule that runs inside a locked room transaction on nobody's behalf — see <see cref="RoomSessionService.OnRoomAsync"/>.</summary>
+public delegate Task<GameResult> SystemRoomAction(NpgsqlConnection connection, NpgsqlTransaction transaction, Room room);
+
 /// <summary>What the landing page needs to route a code: which game, and whether it can still be joined.</summary>
 public sealed record RoomSummary(string Code, string Game, string Phase, int Players, int MaxPlayers);
 
@@ -330,6 +333,31 @@ public sealed class RoomSessionService(Database database, GameRepository reposit
         }
 
         var result = await action(connection, transaction, room, me);
+        if (result.Ok)
+        {
+            await transaction.CommitAsync();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Lock a room by its code and run a rule on no player's behalf — for work that finishes
+    /// outside a hub call, such as a slow AI generation landing its result. Commits if it passed.
+    /// Fails quietly if the room has gone in the meantime.
+    /// </summary>
+    public async Task<GameResult> OnRoomAsync(string code, SystemRoomAction action)
+    {
+        await using var connection = await database.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+
+        if (!await repository.LockRoomAsync(connection, transaction, code))
+        {
+            return GameResult.Fail("That room is gone.");
+        }
+
+        var room = (await LoadAsync(connection, transaction, code))!;
+        var result = await action(connection, transaction, room);
         if (result.Ok)
         {
             await transaction.CommitAsync();

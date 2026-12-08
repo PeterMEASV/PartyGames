@@ -11,4 +11,8 @@
     <ProjectReference Include="..\DataAccess\DataAccess.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="13.18.0" />
+  </ItemGroup>
+
 </Project>

@@ -87,10 +87,6 @@ export function Landing() {
             </button>
           )
         })}
-        <div className="game-card coming" aria-hidden="true">
-          <span className="game-name">More games</span>
-          <span className="game-tagline">This shelf has room. Adding one is a documented recipe.</span>
-        </div>
       </section>
 
       <JoinByCode offline={offline} />

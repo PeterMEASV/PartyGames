@@ -19,6 +19,7 @@ public static class GameCatalog
 {
     public const string Procent = "procent";
     public const string Impostor = "impostor";
+    public const string Prompter = "prompter";
 
     public static readonly IReadOnlyList<GameInfo> All =
     [
@@ -40,6 +41,17 @@ public static class GameCatalog
             "Everyone gets the same prompt — who is most likely to, how many, three emoji for — "
             + "except one player picked at random, who has to answer blind and bluff their way "
             + "through. Then everyone votes on who was faking it.",
+            MinPlayers: 3,
+            MaxPlayers: 12,
+            Available: true),
+
+        new(
+            Prompter,
+            "Prompter",
+            "Three tiny answers. One unhinged AI masterpiece.",
+            "Everyone gets the same theme and answers three questions in five words or fewer. An AI "
+            + "turns your answers into the most absurd idea it can, and paints it. Reroll once if you "
+            + "dare, then present it to the room and vote for the best.",
             MinPlayers: 3,
             MaxPlayers: 12,
             Available: true),

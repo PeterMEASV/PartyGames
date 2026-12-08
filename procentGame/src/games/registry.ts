@@ -2,6 +2,8 @@ import type { ComponentType } from 'react'
 import { ImpostorApp } from './impostor/ImpostorApp.tsx'
 import { loadSession as loadImpostorSession } from './impostor/game/session.ts'
 import { ProcentApp } from './procent/ProcentApp.tsx'
+import { PrompterApp } from './prompter/PrompterApp.tsx'
+import { loadSession as loadPrompterSession } from './prompter/game/session.ts'
 import { loadSession as loadProcentSession } from './procent/game/session.ts'
 
 /** What a browser keeps for a seat in some game, so the landing page can offer to go back. */
@@ -42,6 +44,14 @@ export const games: GameEntry[] = [
     tagline: 'Everyone answers the same question. One of you never saw it.',
     Component: ImpostorApp,
     getSession: loadImpostorSession,
+  },
+  {
+    id: 'prompter',
+    path: '/prompter',
+    name: 'Prompter',
+    tagline: 'Three tiny answers. One unhinged AI masterpiece.',
+    Component: PrompterApp,
+    getSession: loadPrompterSession,
   },
 ]
 

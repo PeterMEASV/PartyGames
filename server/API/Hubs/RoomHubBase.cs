@@ -103,7 +103,13 @@ public abstract class RoomHubBase(RoomSessionService sessions) : Hub
     }
 
     /// <summary>Sends every connected player in the room their own view.</summary>
-    protected async Task BroadcastAsync(Room room)
+    protected Task BroadcastAsync(Room room) => BroadcastAsync(Clients, room, MapState);
+
+    /// <summary>
+    /// The same broadcast, for code outside a hub call — work that finishes in the background
+    /// reaches the room through an <c>IHubContext</c> and this.
+    /// </summary>
+    public static async Task BroadcastAsync(IHubClients<IClientProxy> clients, Room room, Func<Room, string, object> mapState)
     {
         foreach (var player in room.Players)
         {
@@ -112,7 +118,7 @@ public abstract class RoomHubBase(RoomSessionService sessions) : Hub
                 continue;
             }
 
-            await Clients.Client(connectionId).SendAsync(StateEvent, MapState(room, connectionId));
+            await clients.Client(connectionId).SendAsync(StateEvent, mapState(room, connectionId));
         }
     }
 }
