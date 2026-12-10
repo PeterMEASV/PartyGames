@@ -46,6 +46,9 @@ public sealed class PrompterHub(RoomSessionService sessions, PrompterGameService
     public async Task NextPresentation() =>
         await Apply(await game.NextPresentationAsync(Context.ConnectionId));
 
+    public async Task ShowPresentation() =>
+        await Apply(await game.ShowPresentationAsync(Context.ConnectionId));
+
     public async Task SubmitVote(Guid targetId) =>
         await Apply(await game.SubmitVoteAsync(Context.ConnectionId, targetId));
 
@@ -53,6 +56,9 @@ public sealed class PrompterHub(RoomSessionService sessions, PrompterGameService
 
     public async Task SubmitFightVote(Guid pickId) =>
         await Apply(await game.SubmitFightVoteAsync(Context.ConnectionId, pickId));
+
+    public async Task StartBracketRound() =>
+        await Apply(await game.StartBracketRoundAsync(Context.ConnectionId));
 
     public async Task NextFight() =>
         await Apply(await game.NextFightAsync(Context.ConnectionId));

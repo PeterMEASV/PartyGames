@@ -95,8 +95,9 @@ async function presentAll(players) {
   for (let i = 0; i < 12; i++) {
     const state = players[0].latest()
     if (state.round?.stage !== 'Presenting') return
-    const presenterId = state.round.presenter.playerId
+    const presenterId = state.round.presenterIntro.playerId
     const presenter = players.find((c) => c.me().id === presenterId)
+    if (!state.round.presenterIntro.shown) await presenter.call('ShowPresentation')
     await presenter.call('NextPresentation')
     await settle()
   }
@@ -106,16 +107,30 @@ async function presentAll(players) {
  * Plays fights until the tournament is over. `vote(fight, voters)` decides how the room votes;
  * returning false leaves it to the host to close the vote.
  */
+let overviews = 0
+
 async function fightAll(players, host, vote, onDecided = () => {}) {
   const retried = new Set()
   let fights = 0
 
   for (let guard = 0; guard < 40; guard++) {
     const state = await host.until(
-      (s) => s.phase !== 'Playing' || (s.round?.tournament?.fight && s.round.tournament.fight.status !== 'Generating'),
+      (s) =>
+        s.phase !== 'Playing' ||
+        s.round?.tournament?.overview ||
+        (s.round?.tournament?.fight && s.round.tournament.fight.status !== 'Generating'),
       'a fight to be ready',
     )
     if (state.phase !== 'Playing') return fights
+
+    if (state.round.tournament.overview) {
+      overviews++
+      if (players.some((c) => c.fight() !== null)) check('no fight is sent while the bracket is up', false)
+      const watcher = players.find((c) => c !== host)
+      if ((await watcher.refused('StartBracketRound')) === null) check('only the host starts a bracket round', false)
+      await host.call('StartBracketRound')
+      continue
+    }
 
     const fight = state.round.tournament.fight
     if (!fight.decided && fight.status === 'Failed') {
@@ -222,10 +237,13 @@ check(
   t.bracket[0].matches.every((m) => m.a.playerId !== null || m.b.playerId !== null),
 )
 check('everyone is in the fighting stage', all.every((c) => c.round().yourStatus === 'Fighting'))
+check('the tournament opens on the draw', ada.round().tournament.overview && ada.round().tournament.fight === null)
+check('nobody can vote on the draw', (await grace.refused('SubmitFightVote', t.fighters[0].playerId)) !== null)
 check('the host cannot skip past an undecided fight', (await ada.refused('NextFight')) !== null)
 
 let tieChecked = false
 let verdictsSeen = 0
+const overviewsBefore = overviews
 const fights1 = await fightAll(
   all,
   ada,
@@ -252,6 +270,8 @@ const fights1 = await fightAll(
 )
 check('at least one fight went to a vote', fights1 > 0)
 check('a tie was tested', tieChecked)
+// Five fighters: the draw, then the semifinals, then the third-place match and final together.
+check('the bracket is shown before each round', overviews - overviewsBefore === 3)
 check('verdicts are revealed once decided', verdictsSeen > 0)
 
 // =====================================================================
@@ -266,6 +286,18 @@ check(
 )
 check('nobody is scored in a tournament', ada.latest().players.every((p) => p.score === 0))
 check('the reveal has no FFA results', ada.round().results === null)
+
+const revealed = ada.round().tournament
+const openable = [...revealed.bracket.flatMap((r) => r.matches), revealed.thirdPlace].filter((m) => m?.recapId != null)
+check('fights in the bracket can be opened', openable.length > 0)
+check(
+  'every openable fight has its recap',
+  openable.every((m) => revealed.recaps.some((r) => r.id === m.recapId)),
+)
+check('byes cannot be opened', revealed.bracket[0].matches.filter((m) => m.walkover && (m.a.playerId === null || m.b.playerId === null)).every((m) => m.recapId === null))
+const told = revealed.recaps.find((r) => r.story !== null)
+check('a recap has both fighters, their pictures and the fight', !!told && !!told.a.imageUrl && !!told.b.imageUrl && !!told.imageUrl && !!told.a.description)
+check('a recap says who won', revealed.recaps.every((r) => r.winnerName !== null))
 
 // =====================================================================
 heading('tournament 2: someone walks out')
@@ -282,6 +314,7 @@ await kim.connection.stop()
 all = all.filter((c) => c !== kim)
 await settle()
 check('the tournament carries on without Kim', ada.latest().phase === 'Playing' && ada.round().stage === 'Fighting')
+check('Kim is out of the running', !ada.round().tournament.fighters.some((f) => f.playerName === 'Kim'))
 
 await fightAll(all, ada, allVoteFor('a'))
 await ada.until((s) => s.phase === 'Reveal', 'the reveal')
@@ -297,10 +330,26 @@ await ada.until((s) => s.phase === 'Finished', 'the end')
 const end = ada.latest()
 check('no points leaderboard in a tournament', end.leaderboard === null)
 check('a medal table', Array.isArray(end.medals) && end.medals.length === 4)
-check('one gold per tournament', end.medals.reduce((n, m) => n + m.golds, 0) === 2)
-check('a champion per tournament', end.champions.length === 2 && end.champions.every((c) => c.name))
+// Kim left, taking any medals with them off the table, so gold count only up to two.
+const kimWon = ada.states.some((s) => s.round?.number === 1 && s.round.tournament?.placements?.some((p) => p.place === 1 && p.playerName === 'Kim'))
+check('one gold per tournament, for those still here', end.medals.reduce((n, m) => n + m.golds, 0) === (kimWon ? 1 : 2))
+check('a champion per tournament, even one who left', end.champions.length === 2 && end.champions.every((c) => c.name))
+if (kimWon) check('a champion who left keeps their name', end.champions[0].name === 'Kim')
 check('the medal table is sorted', end.medals.every((m, i, a) => i === 0 || a[i - 1].rank <= m.rank))
 check('everyone else sees the same medals', grace.latest().medals?.length === 4)
+
+const gallery = end.gallery
+check('the gallery has every tournament', gallery?.length === 2 && gallery.every((g) => g.mode === 'Tournament'))
+check('each tournament in the gallery has its bracket and fights', gallery.every((g) => g.tournament?.recaps?.length > 0))
+check('each tournament in the gallery has all its fighters', gallery[0].tournament.fighters.length === 5 && gallery[1].tournament.fighters.length === 5)
+const kimsFighter = gallery[1].tournament.fighters.find((f) => f.playerName === 'Kim')
+check('a player who left is still credited in the gallery', !!kimsFighter && kimsFighter.title.length > 0)
+check('and their picture is still there', !!kimsFighter?.imageUrl && (await fetch(`${apiUrl}${kimsFighter.imageUrl}`)).ok)
+check('their fights are still in the record', gallery.every((g) => g.tournament.recaps.every((r) => r.a.playerName !== 'Someone who left' && r.b.playerName !== 'Someone who left')))
+check('the bracket still names them', JSON.stringify(gallery[1].tournament.bracket).includes('"Kim"'))
+const picture = gallery[1].tournament.recaps.find((r) => r.imageUrl)?.imageUrl
+const fetched = picture ? await fetch(`${apiUrl}${picture}`) : null
+check('a fight picture from the gallery loads', fetched?.ok === true)
 
 await ada.call('PlayAgain')
 await settle()
@@ -308,6 +357,70 @@ check('back in the lobby', ada.latest().phase === 'Lobby')
 check('the mode sticks', ada.latest().mode === 'Tournament')
 
 for (const c of all) await c.connection.stop()
+
+// =====================================================================
+heading('two players: the AI judges')
+
+const pat = connect('Pat')
+const max = connect('Max')
+for (const c of [pat, max]) await c.connection.start()
+await pat.call('CreateRoom', 'Pat')
+await max.call('JoinRoom', pat.latest().code, 'Max')
+await settle()
+
+check('FFA still needs three', pat.latest().minPlayers === 3)
+check('FFA will not start with two', (await pat.refused('StartGame')) !== null)
+await pat.call('SetMode', 'Tournament')
+await pat.call('SetRounds', 1)
+await settle()
+check('a tournament needs only two', pat.latest().minPlayers === 2)
+await pat.call('StartGame')
+await settle()
+check('a tournament starts with two', pat.latest().phase === 'Playing')
+
+const duo = [pat, max]
+await createAndLock(duo, (c) => [`${c.label} the Bold`, 'a rubber chicken', 'sneaky'])
+await pat.until((s) => s.round?.stage === 'Presenting', 'presenting')
+await presentAll(duo)
+await pat.until((s) => s.round?.tournament?.overview, 'the draw')
+await pat.call('StartBracketRound')
+await pat.until((s) => s.round?.tournament?.fight?.status === 'Ready', 'the one fight to be written')
+await settle()
+
+const duel = pat.fight()
+check('the only fight is the final', duel.stage === 'Final')
+check('nobody is asked to vote', duel.votesExpected === 0 && !duel.canVote && !max.fight().canVote)
+check('it waits for the host instead of deciding on its own', !duel.decided)
+check('the AI pick is still hidden', duel.aiPickId === null && duel.verdict === null)
+check('only the host reveals it', (await max.refused('HostSkip')) !== null)
+
+await pat.call('HostSkip')
+const judged = pat.fight()
+check('revealing decides it', judged.decided)
+check('the AI picked the winner', judged.winnerId === judged.aiPickId && judged.winnerId === judged.a.playerId)
+check('the verdict is out', typeof judged.verdict === 'string' && judged.verdict.length > 0)
+
+await pat.call('NextFight')
+await pat.until((s) => s.phase === 'Reveal', 'the reveal')
+check(
+  'two fighters place 1 and 2',
+  JSON.stringify(pat.round().tournament.placements.map((p) => p.place)) === JSON.stringify([1, 2]),
+)
+check('no third-place match with two', pat.round().tournament.thirdPlace === null)
+
+await pat.call('NextRound')
+await pat.until((s) => s.phase === 'Finished', 'the end')
+check('a medal table for two', pat.latest().medals?.length === 2)
+
+await pat.call('PlayAgain')
+await settle()
+await pat.call('StartGame')
+await settle()
+await max.connection.invoke('LeaveRoom')
+await settle()
+check('down to one, it goes back to the lobby', pat.latest().phase === 'Lobby')
+
+for (const c of duo) await c.connection.stop()
 
 console.log(`\n${failures.length === 0 ? 'ALL PASSED' : `${failures.length} FAILED`}`)
 for (const f of failures) console.log(`  - ${f}`)

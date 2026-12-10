@@ -51,8 +51,9 @@ public static class GameCatalog
             "Three tiny answers. One unhinged AI masterpiece.",
             "Everyone gets the same theme and answers three questions in five words or fewer. An AI "
             + "turns your answers into the most absurd idea it can, and paints it. Reroll once if you "
-            + "dare, then present it to the room and vote for the best.",
-            MinPlayers: 3,
+            + "dare, then present it to the room and vote for the best — or build fighters and "
+            + "settle it in a knockout tournament, which works with just two.",
+            MinPlayers: 2,
             MaxPlayers: 12,
             Available: true),
     ];

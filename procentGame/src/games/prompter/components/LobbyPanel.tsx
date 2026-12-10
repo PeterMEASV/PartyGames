@@ -32,7 +32,7 @@ export function LobbyPanel({ room, actions }: LobbyPanelProps) {
             <li>An AI turns your answers into a ridiculous fighter, and paints it. Reroll once if you dare — it is final.</li>
             <li>Everyone presents their fighter, then the bracket is drawn at random.</li>
             <li>The AI writes each fight right up to the decisive moment. Everyone not in it votes on who won.</li>
-            <li>A tied vote goes to the AI's own pick. No points — just a champion, and medals at the end.</li>
+            <li>A tied vote — or a two-player game, with nobody to vote — goes to the AI's own pick. No points — just a champion, and medals at the end.</li>
           </ol>
         ) : (
           <ol className="steps">
@@ -76,7 +76,11 @@ export function LobbyPanel({ room, actions }: LobbyPanelProps) {
           <>
             {tooFew && (
               <ul className="requirements">
-                <li>Needs at least {room.minPlayers} players, so there is always someone else to vote for.</li>
+                <li>
+                  {room.mode === 'Tournament'
+                    ? `Needs at least ${room.minPlayers} players — with just two, the AI judges the fight.`
+                    : `Needs at least ${room.minPlayers} players, so there is always someone else to vote for. Tournament works with two.`}
+                </li>
               </ul>
             )}
             <button type="button" className="primary" onClick={actions.startGame}>

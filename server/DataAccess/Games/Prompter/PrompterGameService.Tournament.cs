@@ -24,6 +24,11 @@ public sealed partial class PrompterGameService
                 return GameResult.Fail("There is no fight to vote on right now.");
             }
 
+            if (InOverview(round))
+            {
+                return GameResult.Fail("The fight has not started yet.");
+            }
+
             if (fight.Involves(me.Id))
             {
                 return GameResult.Fail("You are in this fight — the room decides.");
@@ -70,6 +75,35 @@ public sealed partial class PrompterGameService
             await rooms.SaveRoomAsync(connection, transaction, room);
             return GameResult.Success(room);
         });
+
+    /// <summary>Host: off the bracket overview and into the round's first fight.</summary>
+    public Task<GameResult> StartBracketRoundAsync(string connectionId) =>
+        sessions.AsHost(connectionId, async (connection, transaction, room, _) =>
+        {
+            var state = StateOf(room);
+            if (room.Phase != RoomPhase.Playing || state.Round is not { } round || !InOverview(round))
+            {
+                return GameResult.Fail("There is no bracket to move on from.");
+            }
+
+            await PassOverviewAsync(connection, transaction, round);
+            return GameResult.Success(room);
+        });
+
+    /// <summary>
+    /// The room is looking at the bracket: the next fight opens a bracket round the host has not
+    /// started yet. Its fight is already being written behind the scenes, but stays off screen.
+    /// </summary>
+    public static bool InOverview(PrompterRound round) =>
+        round.Stage == PrompterStage.Fighting
+        && PrompterBracket.Current(round) is { } next
+        && next.BracketRound > round.BracketShown;
+
+    private async Task PassOverviewAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, PrompterRound round)
+    {
+        round.BracketShown = PrompterBracket.Current(round)!.BracketRound;
+        await repository.SaveBracketShownAsync(connection, transaction, round);
+    }
 
     /// <summary>Have the AI write a fight again after it failed. Host only — nobody else is stuck on it.</summary>
     public Task<GameResult> RetryFightAsync(string connectionId) =>
@@ -222,7 +256,12 @@ public sealed partial class PrompterGameService
                 continue;
             }
 
-            if (!fight.Decided && fight.Status == EntryStatus.Ready && !room.Players.Any(p => OwesFightVote(fight, p.Id)))
+            // With nobody outside the fight to vote (a two-player game), the AI judges — but only
+            // when the host reveals it, so the story gets read before the result is out.
+            if (!fight.Decided
+                && fight.Status == EntryStatus.Ready
+                && HasVoters(room, fight)
+                && !room.Players.Any(p => OwesFightVote(fight, p.Id)))
             {
                 Decide(fight);
                 await repository.SaveMatchAsync(connection, transaction, fight);
@@ -352,11 +391,47 @@ public sealed partial class PrompterGameService
         }
 
         var champion = placements.FirstOrDefault(p => p.Value == 1).Key;
-        await repository.CompleteRoundAsync(connection, transaction, round.Id, champion == Guid.Empty ? null : champion);
+        await repository.CompleteRoundAsync(
+            connection,
+            transaction,
+            round.Id,
+            champion == Guid.Empty ? null : champion,
+            room.ById(champion)?.Name);
         room.Phase = RoomPhase.Reveal;
     }
 
     /// <summary>Mirrors the database's set-null on a departed player, so the bracket reads them as a walkover.</summary>
+    /// <summary>
+    /// The record keeps everyone who ever played the round; the game in progress does not. Takes
+    /// anyone no longer in the room out of play — as if they had just left — without touching the
+    /// stored record, which the gallery reads once the game is over.
+    /// </summary>
+    private static void ApplyDepartures(Room room, PrompterRound round)
+    {
+        var gone = round.Entries.Select(e => e.PlayerId)
+            .Concat(round.Seeds.OfType<Guid>())
+            .Where(id => room.ById(id) is null)
+            .Distinct()
+            .ToList();
+
+        foreach (var id in gone)
+        {
+            Depart(round, id);
+        }
+    }
+
+    /// <summary>Out of play: their entry moves to the departed, and the bracket forgets them.</summary>
+    private static void Depart(PrompterRound round, Guid playerId)
+    {
+        foreach (var entry in round.Entries.Where(e => e.PlayerId == playerId).ToList())
+        {
+            round.Entries.Remove(entry);
+            round.Departed.Add(entry);
+        }
+
+        ForgetInBracket(round, playerId);
+    }
+
     private static void ForgetInBracket(PrompterRound round, Guid playerId)
     {
         for (var i = 0; i < round.Seeds.Count; i++)
@@ -403,6 +478,20 @@ public sealed partial class PrompterGameService
     {
         state.Tallies.Clear();
         state.Placements.Clear();
+        state.Champions.Clear();
+        state.Champions.AddRange(await repository.LoadChampionsAsync(connection, transaction, room.Code));
+
+        state.History.Clear();
+        for (var number = 1; number <= Math.Min(room.CurrentRound, room.TotalRounds); number++)
+        {
+            // Straight from the record, never the live round: that one has anyone who left taken
+            // out of play, and the gallery is for everyone.
+            var past = await repository.LoadRoundAsync(connection, transaction, room.Code, number);
+            if (past is not null)
+            {
+                state.History.Add(past);
+            }
+        }
         state.Tallies.AddRange(await repository.LoadTalliesAsync(connection, transaction, room.Code));
         state.Placements.AddRange(await repository.LoadAllPlacementsAsync(connection, transaction, room.Code));
     }
@@ -413,6 +502,9 @@ public sealed partial class PrompterGameService
     /// Someone the fight on screen is still waiting on: a player not in it, who has not voted,
     /// once there is something to vote on.
     /// </summary>
+    private static bool HasVoters(Room room, PrompterMatch fight) =>
+        room.Players.Any(p => !fight.Involves(p.Id));
+
     public static bool OwesFightVote(PrompterMatch fight, Guid playerId) =>
         !fight.Decided
         && fight.Status == EntryStatus.Ready

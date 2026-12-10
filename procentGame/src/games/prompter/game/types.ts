@@ -72,6 +72,13 @@ export interface ResultView {
   votedBy: string[]
 }
 
+export interface PresenterIntro {
+  playerId: string
+  playerName: string
+  isYou: boolean
+  shown: boolean
+}
+
 export interface RoundView {
   number: number
   mode: Mode
@@ -82,6 +89,9 @@ export interface RoundView {
   yourEntry: MyEntryView | null
   lockedIn: number
   players: number
+  /** Who is presenting, even while their idea is still behind the intro card. */
+  presenterIntro: PresenterIntro | null
+  /** The idea itself, once the presenter has shown it. */
   presenter: IdeaView | null
   presenterNumber: number
   presenterCount: number
@@ -104,6 +114,7 @@ export interface FighterView {
   playerName: string
   isYou: boolean
   title: string
+  description: string | null
   imageUrl: string | null
 }
 
@@ -121,6 +132,8 @@ export interface BracketMatch {
   decided: boolean
   isCurrent: boolean
   walkover: boolean
+  /** Once the tournament is over: the fight to open from here, in TournamentView.recaps. */
+  recapId: number | null
 }
 
 export interface BracketRound {
@@ -168,9 +181,41 @@ export interface TournamentView {
   fighters: FighterView[]
   bracket: BracketRound[]
   thirdPlace: BracketMatch | null
+  /** Null on the bracket overview too: the fight is being written, but is not on screen yet. */
   fight: FightView | null
+  /** The room is looking at the bracket before a round; nextRoundName is that round. */
+  overview: boolean
+  nextRoundName: string | null
   /** Reveal only, best first. */
   placements: PlacementView[] | null
+  /** Reveal only: every fight that was fought. */
+  recaps: FightRecap[] | null
+}
+
+export interface FightRecap {
+  id: number
+  stage: string
+  a: FighterView
+  b: FighterView
+  title: string | null
+  story: string | null
+  imageUrl: string | null
+  winnerId: string | null
+  winnerName: string | null
+  votesA: number
+  votesB: number
+  aiPickName: string | null
+  verdict: string | null
+}
+
+/** One round, looked back on once the game is over. */
+export interface GalleryRound {
+  number: number
+  mode: Mode
+  theme: string
+  /** FFA: every idea that went up on screen. Empty in a tournament. */
+  ideas: IdeaView[]
+  tournament: TournamentView | null
 }
 
 export interface MedalEntry {
@@ -222,4 +267,6 @@ export interface RoomState {
   /** Tournament, finished only. */
   medals: MedalEntry[] | null
   champions: Champion[] | null
+  /** Finished only: every round of the game. */
+  gallery: GalleryRound[] | null
 }

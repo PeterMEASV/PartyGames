@@ -4,7 +4,7 @@ using DataAccess.Models;
 namespace API.Games.Prompter;
 
 /// <summary>A fighter as everyone sees them once presenting is over.</summary>
-public sealed record FighterDto(Guid PlayerId, string PlayerName, bool IsYou, string Title, string? ImageUrl);
+public sealed record FighterDto(Guid PlayerId, string PlayerName, bool IsYou, string Title, string? Description, string? ImageUrl);
 
 /// <summary>One side of a bracket position: still to be decided, empty (a bye), or a fighter.</summary>
 public sealed record BracketSideDto(bool Known, Guid? PlayerId, string? Name);
@@ -16,7 +16,9 @@ public sealed record BracketMatchDto(
     bool Decided,
     bool IsCurrent,
     // A fighter went through without a fight on screen: a bye, or their opponent left.
-    bool Walkover);
+    bool Walkover,
+    // Once the tournament is over: the fight to open from the bracket (see TournamentDto.Recaps).
+    long? RecapId);
 
 public sealed record BracketRoundDto(string Name, IReadOnlyList<BracketMatchDto> Matches);
 
@@ -55,9 +57,31 @@ public sealed record TournamentDto(
     IReadOnlyList<FighterDto> Fighters,
     IReadOnlyList<BracketRoundDto> Bracket,
     BracketMatchDto? ThirdPlace,
+    // Null on the bracket overview as well: the fight is being written, but not on screen yet.
     FightDto? Fight,
+    // The room is looking at the bracket before a round starts; NextRoundName is that round.
+    bool Overview,
+    string? NextRoundName,
     // Reveal only, best first.
-    IReadOnlyList<PlacementDto>? Placements);
+    IReadOnlyList<PlacementDto>? Placements,
+    // Reveal only: every fight that was fought, for opening from the bracket.
+    IReadOnlyList<FightRecapDto>? Recaps);
+
+/// <summary>A finished fight, everything about it, for looking back once the tournament is over.</summary>
+public sealed record FightRecapDto(
+    long Id,
+    string Stage,
+    FighterDto A,
+    FighterDto B,
+    string? Title,
+    string? Story,
+    string? ImageUrl,
+    Guid? WinnerId,
+    string? WinnerName,
+    int VotesA,
+    int VotesB,
+    string? AiPickName,
+    string? Verdict);
 
 public sealed record MedalEntryDto(int Rank, string Name, bool IsYou, int Golds, int Silvers, int Bronzes);
 
@@ -84,13 +108,15 @@ public static class PrompterTournamentMapper
                 var (a, b) = PrompterBracket.FightersOf(round, r, slot);
                 var winner = PrompterBracket.WinnerOf(round, r, slot);
                 var match = PrompterBracket.Find(round, r, slot, MatchKind.Bracket);
+                var recap = revealed && match is { Decided: true, FighterA: not null, FighterB: not null } ? match.Id : (long?)null;
                 matches.Add(new BracketMatchDto(
-                    Side(room, a),
-                    Side(room, b),
+                    Side(room, round, a),
+                    Side(room, round, b),
                     winner.Known ? winner.Player : null,
                     winner.Known,
                     IsCurrent: match is not null && match == current,
-                    Walkover: winner.Known && (a.Player is null || b.Player is null || match?.Story is null)));
+                    Walkover: winner.Known && (a.Player is null || b.Player is null || match?.Story is null),
+                    recap));
             }
 
             bracket.Add(new BracketRoundDto(PrompterBracket.RoundName(r, rounds), matches));
@@ -100,20 +126,45 @@ public static class PrompterTournamentMapper
         var thirdDto = third is null
             ? null
             : new BracketMatchDto(
-                Side(room, BracketSlot.Of(third.FighterA)),
-                Side(room, BracketSlot.Of(third.FighterB)),
+                Side(room, round, BracketSlot.Of(third.FighterA)),
+                Side(room, round, BracketSlot.Of(third.FighterB)),
                 third.Decided ? third.WinnerId : null,
                 third.Decided,
                 IsCurrent: third == current,
-                Walkover: false);
+                Walkover: false,
+                revealed && third.Decided ? third.Id : null);
+
+        var overview = PrompterGameService.InOverview(round);
 
         return new TournamentDto(
             fighters,
             bracket,
             thirdDto,
-            current is null ? null : MapFight(room, round, current, me, rounds),
-            revealed ? Placements(room, round, me) : null);
+            current is null || overview ? null : MapFight(room, round, current, me, rounds),
+            overview,
+            overview ? PrompterBracket.RoundName(current!.BracketRound, rounds, current.Kind) : null,
+            revealed ? Placements(room, round, me) : null,
+            revealed ? Recaps(room, round, me, rounds) : null);
     }
+
+    private static IReadOnlyList<FightRecapDto> Recaps(Room room, PrompterRound round, Player me, int rounds) =>
+        PrompterBracket.PlayOrder(round)
+            .Where(m => m is { Decided: true, FighterA: not null, FighterB: not null })
+            .Select(m => new FightRecapDto(
+                m.Id,
+                PrompterBracket.RoundName(m.BracketRound, rounds, m.Kind),
+                Fighter(room, round, m.FighterA, me)!,
+                Fighter(room, round, m.FighterB, me)!,
+                m.Title,
+                m.Story,
+                m.ImageId is { } id ? $"{PrompterStateMapper.ImageRoute}/{id}" : null,
+                m.WinnerId,
+                m.WinnerId is null ? null : NameOf(room, round, m.WinnerId),
+                m.VotesFor(m.FighterA),
+                m.VotesFor(m.FighterB),
+                m.AiPick is null ? null : NameOf(room, round, m.AiPick),
+                m.Verdict))
+            .ToList();
 
     /// <summary>
     /// The fight on screen. Everything that would tip the vote — the AI's pick, its verdict, the
@@ -141,11 +192,11 @@ public static class PrompterTournamentMapper
             VotesExpected: voters,
             fight.Decided,
             WinnerId: fight.Decided ? fight.WinnerId : null,
-            WinnerName: fight.Decided ? NameOf(room, fight.WinnerId) : null,
+            WinnerName: fight.Decided ? NameOf(room, round, fight.WinnerId) : null,
             VotesA: fight.Decided ? fight.VotesFor(fight.FighterA) : null,
             VotesB: fight.Decided ? fight.VotesFor(fight.FighterB) : null,
             AiPickId: fight.Decided ? fight.AiPick : null,
-            AiPickName: fight.Decided && fight.AiPick is not null ? NameOf(room, fight.AiPick) : null,
+            AiPickName: fight.Decided && fight.AiPick is not null ? NameOf(room, round, fight.AiPick) : null,
             Verdict: fight.Decided ? fight.Verdict : null,
             TieBreak: fight.Decided ? tieBreak : null);
     }
@@ -158,7 +209,7 @@ public static class PrompterTournamentMapper
                 return new PlacementDto(
                     kv.Value,
                     kv.Key,
-                    NameOf(room, kv.Key),
+                    NameOf(room, round, kv.Key),
                     kv.Key == me.Id,
                     entry?.Title,
                     entry?.ImageId is { } id ? $"{PrompterStateMapper.ImageRoute}/{id}" : null);
@@ -199,12 +250,9 @@ public static class PrompterTournamentMapper
         return result;
     }
 
-    public static IReadOnlyList<ChampionDto> Champions(Room room, PrompterState state) =>
-        state.Placements
-            .Where(p => p.Place == 1)
-            .OrderBy(p => p.RoundNumber)
-            .Select(p => new ChampionDto(p.RoundNumber, p.Theme, NameOf(room, p.PlayerId)))
-            .ToList();
+    /// <summary>By the name they had when they won — the champion may have left since.</summary>
+    public static IReadOnlyList<ChampionDto> Champions(PrompterState state) =>
+        state.Champions.Select(c => new ChampionDto(c.RoundNumber, c.Theme, c.Name)).ToList();
 
     private static FighterDto? Fighter(Room room, PrompterRound round, Guid? playerId, Player me)
     {
@@ -216,14 +264,16 @@ public static class PrompterTournamentMapper
         var entry = round.EntryBy(id);
         return new FighterDto(
             id,
-            NameOf(room, id),
+            NameOf(room, round, id),
             id == me.Id,
             entry?.Title ?? "",
+            entry?.Description,
             entry?.ImageId is { } image ? $"{PrompterStateMapper.ImageRoute}/{image}" : null);
     }
 
-    private static BracketSideDto Side(Room room, BracketSlot slot) =>
-        new(slot.Known, slot.Player, slot.Player is { } id ? NameOf(room, id) : null);
+    private static BracketSideDto Side(Room room, PrompterRound round, BracketSlot slot) =>
+        new(slot.Known, slot.Player, slot.Player is { } id ? NameOf(room, round, id) : null);
 
-    private static string NameOf(Room room, Guid? playerId) => room.ById(playerId)?.Name ?? "Someone who left";
+    private static string NameOf(Room room, PrompterRound round, Guid? playerId) =>
+        room.ById(playerId)?.Name ?? round.NameOf(playerId) ?? "Someone who left";
 }

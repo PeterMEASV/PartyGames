@@ -26,10 +26,12 @@ export interface PrompterActions {
   retry: () => void
   lockIn: () => void
   // Presenting and voting
+  showPresentation: () => void
   nextPresentation: () => void
   submitVote: (targetId: string) => void
   // Tournament
   submitFightVote: (pickId: string) => void
+  startBracketRound: () => void
   nextFight: () => void
   retryFight: () => void
   hostSkip: () => void
@@ -56,9 +58,11 @@ export function usePrompterConnection(): PrompterConnection {
     reroll: () => invoke('Reroll'),
     retry: () => invoke('Retry'),
     lockIn: () => invoke('LockIn'),
+    showPresentation: () => invoke('ShowPresentation'),
     nextPresentation: () => invoke('NextPresentation'),
     submitVote: (targetId) => invoke('SubmitVote', targetId),
     submitFightVote: (pickId) => invoke('SubmitFightVote', pickId),
+    startBracketRound: () => invoke('StartBracketRound'),
     nextFight: () => invoke('NextFight'),
     retryFight: () => invoke('RetryFight'),
     hostSkip: () => invoke('HostSkip'),

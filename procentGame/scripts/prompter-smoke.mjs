@@ -94,8 +94,9 @@ async function presentAll(players) {
   for (let i = 0; i < 10; i++) {
     const state = players[0].latest()
     if (state.round?.stage !== 'Presenting') return
-    const presenterId = state.round.presenter.playerId
+    const presenterId = state.round.presenterIntro.playerId
     const presenter = players.find((c) => c.me().id === presenterId)
+    if (!state.round.presenterIntro.shown) await presenter.call('ShowPresentation')
     await presenter.call('NextPresentation')
     await settle()
   }
@@ -221,11 +222,25 @@ check('everyone presents', presenting.presenterCount === 4)
 check('the first presenter is number 1', presenting.presenterNumber === 1)
 check('the lineup is not sent while presenting', all.every((c) => c.round().ideas === null))
 
-const presenterId = presenting.presenter.playerId
+const presenterId = presenting.presenterIntro.playerId
 const presenter = all.find((c) => c.me().id === presenterId)
 check('the presenter is told it is them', status(presenter) === 'Presenting')
 
+// The intro card: who is up, but not what they made.
+const introTitle = presenter.states.flatMap((s) => (s.round?.yourEntry?.title ? [s.round.yourEntry.title] : [])).at(-1)
+check('everyone sees who is up next', all.every((c) => c.round().presenterIntro?.playerId === presenterId))
+check('the idea starts behind its intro card', all.every((c) => c.round().presenter === null && !c.round().presenterIntro.shown))
+check(
+  'nobody else is sent the idea before it is shown',
+  all.filter((c) => c !== presenter).every((c) => !JSON.stringify(c.latest()).includes(introTitle)),
+)
+check('the presenter shows it before moving on', (await presenter.refused('NextPresentation')) !== null)
+
 const bystander = all.find((c) => c !== presenter && c !== ada)
+check('a bystander cannot show it', (await bystander.refused('ShowPresentation')) !== null)
+await presenter.call('ShowPresentation')
+await settle()
+check('showing puts it up for everyone', all.every((c) => c.round().presenter?.title === introTitle))
 check('a bystander cannot move the presenter on', (await bystander.refused('NextPresentation')) !== null)
 
 // Of the ideas not yet up, none may reach anyone else.
@@ -284,10 +299,10 @@ for (const c of all) {
 for (const c of all) await c.until((s) => s.round.stage === 'Presenting', 'presenting')
 
 // The host skips whoever is on, unless that is the host.
-const onNow = ada.round().presenter.playerId
+const onNow = ada.round().presenterIntro.playerId
 if (onNow !== id(ada)) {
   await ada.call('HostSkip')
-  check('the host can skip a presenter', ada.round().presenter?.playerId !== onNow)
+  check('the host can skip a presenter, even before they show it', ada.round().presenterIntro?.playerId !== onNow)
 }
 await presentAll(all)
 for (const c of all) await c.until((s) => s.round.stage === 'Voting', 'voting')
@@ -336,11 +351,63 @@ check('everyone is on the leaderboard', board.length === 4)
 check('the leaderboard is sorted', board.every((e, i) => i === 0 || board[i - 1].score >= e.score))
 check('the leaderboard counts rounds won', board.find((e) => e.name === 'Kim').roundsWon === 1)
 
+const gallery = ada.latest().gallery
+check('the gallery has every round', gallery?.length === 3 && gallery.every((g) => g.mode === 'Ffa' && g.tournament === null))
+check('the gallery has every idea that went up', gallery[0].ideas.length === 4 && gallery[2].ideas.length === 1)
+check('gallery ideas keep their answers', gallery[0].ideas.every((i) => i.answers.length === 3 && i.title))
+const ffaPicture = gallery.flatMap((g) => g.ideas).find((i) => i.imageUrl)?.imageUrl
+const ffaFetched = ffaPicture ? await fetch(`${apiUrl}${ffaPicture}`) : null
+check('a picture from the gallery loads', ffaFetched?.ok === true)
+
 await ada.call('PlayAgain')
 for (const c of all) await c.until((s) => s.phase === 'Lobby', 'the lobby')
 check('scores reset', ada.latest().players.every((p) => p.score === 0))
 
 for (const c of all) await c.connection.stop()
+
+// =====================================================================
+heading('someone leaves: their idea stays on record')
+
+const quad = ['Ann', 'Ben', 'Cat', 'Dev'].map(connect)
+for (const c of quad) await c.connection.start()
+const [ann, ben, cat, dev] = quad
+await ann.call('CreateRoom', 'Ann')
+for (const c of [ben, cat, dev]) await c.call('JoinRoom', ann.latest().code, c.label)
+await ann.call('SetRounds', 1)
+await ann.call('StartGame')
+await settle()
+
+for (const c of quad) await c.call('SubmitAnswers', `${c.label} soup`, 'toast', 'fancy')
+for (const c of quad) await c.until((s) => s.round?.yourStatus === 'Reviewing', 'a ready idea')
+for (const c of quad) await c.call('LockIn')
+await ann.until((s) => s.round?.stage === 'Presenting', 'presenting')
+const devsTitle = dev.round().yourEntry?.title ?? dev.states.flatMap((s) => (s.round?.yourEntry?.title ? [s.round.yourEntry.title] : [])).at(-1)
+
+await dev.connection.invoke('LeaveRoom')
+await dev.connection.stop()
+const stayed = [ann, ben, cat]
+await settle()
+check('the game carries on with three', ann.latest().phase === 'Playing')
+check('their idea is out of the running', ann.round().presenterCount === 3)
+
+await presentAll(stayed)
+await ann.until((s) => s.round?.stage === 'Voting', 'voting')
+check('their idea cannot be voted for', !ann.round().ideas.some((i) => i.title === devsTitle))
+await ann.call('SubmitVote', id(ben))
+await ben.call('SubmitVote', id(cat))
+await cat.call('SubmitVote', id(ann))
+await ann.until((s) => s.phase === 'Reveal', 'the reveal')
+check('their idea is not in the results', !ann.round().results.some((r) => r.title === devsTitle))
+
+await ann.call('NextRound')
+await ann.until((s) => s.phase === 'Finished', 'the end')
+const kept = ann.latest().gallery[0].ideas.find((i) => i.title === devsTitle)
+check('their idea is in the gallery', !!kept)
+check('credited to them by name', kept?.playerName === 'Dev')
+check('with its picture', !!kept?.imageUrl && (await fetch(`${apiUrl}${kept.imageUrl}`)).ok)
+check('they are not on the leaderboard', !ann.latest().leaderboard.some((e) => e.name === 'Dev'))
+
+for (const c of stayed) await c.connection.stop()
 
 console.log(failures.length === 0 ? '\nALL PASSED' : `\n${failures.length} FAILED:\n  ${failures.join('\n  ')}`)
 process.exit(failures.length === 0 ? 0 : 1)

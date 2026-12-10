@@ -53,6 +53,9 @@ public sealed class PrompterEntry
     public required long Id { get; init; }
     public required Guid PlayerId { get; init; }
 
+    /// <summary>Their name when they made it, so it can still be credited after they leave.</summary>
+    public string? PlayerName { get; init; }
+
     public required string Answer1 { get; set; }
     public required string Answer2 { get; set; }
     public required string Answer3 { get; set; }
@@ -83,6 +86,10 @@ public sealed class PrompterEntry
     public string? Failure { get; set; }
 
     public int? PresentOrder { get; set; }
+
+    /// <summary>The presenter has taken the idea out from behind its intro card.</summary>
+    public bool Shown { get; set; }
+
     public bool Presented { get; set; }
 
     public IReadOnlyList<string> Answers => [Answer1, Answer2, Answer3];
@@ -116,7 +123,20 @@ public sealed class PrompterRound
 
     public PrompterStage Stage { get; set; } = PrompterStage.Creating;
 
+    /// <summary>The entries still in play: everyone's who is still in the room.</summary>
     public List<PrompterEntry> Entries { get; init; } = new();
+
+    /// <summary>
+    /// Entries by players who have left. Out of the game, but kept: their name still shows where
+    /// they appear, and once the game is over they are back in the record for the gallery.
+    /// </summary>
+    public List<PrompterEntry> Departed { get; init; } = new();
+
+    /// <summary>The name a player had here, even if they have left since.</summary>
+    public string? NameOf(Guid? playerId) =>
+        playerId is { } id
+            ? (Entries.FirstOrDefault(e => e.PlayerId == id) ?? Departed.FirstOrDefault(e => e.PlayerId == id))?.PlayerName
+            : null;
     public List<PrompterVote> Votes { get; init; } = new();
 
     // --- tournament ---
@@ -125,6 +145,12 @@ public sealed class PrompterRound
     public List<Guid?> Seeds { get; init; } = new();
 
     public List<PrompterMatch> Matches { get; init; } = new();
+
+    /// <summary>
+    /// The bracket round whose overview the host has moved past (0: none yet). While the fight on
+    /// screen belongs to a later round than this, the room is looking at the bracket instead.
+    /// </summary>
+    public int BracketShown { get; set; }
 
     /// <summary>Where everyone finished. Filled in when the tournament ends.</summary>
     public Dictionary<Guid, int> Placements { get; init; } = new();
@@ -245,7 +271,15 @@ public sealed class PrompterState
 
     /// <summary>Tournament: every tournament's final placements, for the medal table. Only loaded once finished.</summary>
     public List<PrompterPlacement> Placements { get; init; } = new();
+
+    /// <summary>Tournament: each tournament's champion, by name. Only loaded once finished.</summary>
+    public List<PrompterChampion> Champions { get; init; } = new();
+
+    /// <summary>Every round of the game, first to last, for the gallery. Only loaded once finished.</summary>
+    public List<PrompterRound> History { get; init; } = new();
 }
+
+public sealed record PrompterChampion(int RoundNumber, string Theme, string Name);
 
 public sealed record PrompterPlacement(int RoundNumber, string Theme, Guid PlayerId, int Place);
 

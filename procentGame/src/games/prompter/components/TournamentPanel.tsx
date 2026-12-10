@@ -1,7 +1,9 @@
-import type { CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
+import { Bracket } from './Bracket.tsx'
+import { Gallery } from './Gallery.tsx'
 import { Burst } from '../../../shared/Burst.tsx'
 import { imageSrc, type PrompterActions } from '../game/usePrompterConnection.ts'
-import type { BracketMatch, BracketSide, FightView, FighterView, RoomState, RoundView, TournamentView } from '../game/types.ts'
+import type { FightView, FighterView, RoomState, RoundView, TournamentView } from '../game/types.ts'
 
 interface TournamentBodyProps {
   room: RoomState
@@ -27,9 +29,16 @@ function Dots() {
 
 // --- the fight on screen -------------------------------------------------
 
+/** How long the clash screen holds before the fight itself comes up. */
+const CLASH_MS = 3200
+
 export function FightBody({ room, round, actions }: TournamentBodyProps) {
   const tournament = round.tournament
   const fight = tournament?.fight ?? null
+
+  if (tournament?.overview) {
+    return <OverviewBody room={room} tournament={tournament} actions={actions} />
+  }
 
   if (tournament === null || fight === null) {
     return (
@@ -38,6 +47,100 @@ export function FightBody({ room, round, actions }: TournamentBodyProps) {
           Setting up the next fight <Dots />
         </p>
         {tournament && <Bracket tournament={tournament} />}
+      </div>
+    )
+  }
+
+  // A fresh clash for each fight.
+  return <FightScreen key={fight.id} room={room} round={round} tournament={tournament} fight={fight} actions={actions} />
+}
+
+/** Between bracket rounds (and before the first): where everyone stands, and who is up next. */
+function OverviewBody({ room, tournament, actions }: { room: RoomState; tournament: TournamentView; actions: PrompterActions }) {
+  const started = tournament.bracket.some((r) => r.matches.some((m) => m.decided && !m.walkover))
+  const next = tournament.nextRoundName ?? 'next round'
+
+  return (
+    <div className="round-body">
+      <div className="final-head">
+        <p className="role-tag">{started ? 'Bracket' : 'The draw'}</p>
+        <h2 className="final-title">{started ? `Up next: ${next}` : `${tournament.fighters.length} fighters enter`}</h2>
+        <p className="muted">{started ? 'Here is where everyone stands.' : 'Drawn at random. Only one walks out champion.'}</p>
+      </div>
+
+      <Bracket tournament={tournament} title={null} />
+
+      {room.youAreHost ? (
+        <button type="button" className="primary" onClick={actions.startBracketRound}>
+          {started ? `Start the ${next.toLowerCase()}` : 'Let the fights begin'}
+        </button>
+      ) : (
+        <p className="waiting muted">
+          Waiting for the host to start the {started ? next.toLowerCase() : 'tournament'} <Dots />
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Both fighters slam in from either side. Holds while the fight is still being written. */
+function Clash({ fight }: { fight: FightView }) {
+  return (
+    <div className="clash" role="status" aria-label={`${fight.stage}: ${fight.a?.playerName} versus ${fight.b?.playerName}`}>
+      <span className="clash-stage">{fight.stage}</span>
+      <div className="clash-arena">
+        <ClashSide fighter={fight.a} side="left" />
+        <span className="clash-vs" aria-hidden="true">
+          VS
+        </span>
+        <ClashSide fighter={fight.b} side="right" />
+      </div>
+      {fight.status === 'Generating' && (
+        <p className="waiting muted">
+          The commentator is warming up <Dots />
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ClashSide({ fighter, side }: { fighter: FighterView | null; side: 'left' | 'right' }) {
+  return (
+    <div className={`clash-side ${side}`}>
+      {fighter?.imageUrl ? (
+        <img className="clash-image" src={imageSrc(fighter.imageUrl)} alt="" />
+      ) : (
+        <span className="clash-image empty" aria-hidden="true" />
+      )}
+      <strong className="clash-title">{fighter?.title}</strong>
+      <span className="muted">
+        {fighter?.playerName}
+        {fighter?.isYou ? ' (you)' : ''}
+      </span>
+    </div>
+  )
+}
+
+function FightScreen({
+  room,
+  round,
+  tournament,
+  fight,
+  actions,
+}: TournamentBodyProps & { tournament: TournamentView; fight: FightView }) {
+  // Coming back to a fight that is already decided (a reload, say) skips straight past the clash.
+  const [clashing, setClashing] = useState(!fight.decided)
+
+  useEffect(() => {
+    if (!clashing) return
+    const timer = setTimeout(() => setClashing(false), CLASH_MS)
+    return () => clearTimeout(timer)
+  }, [clashing])
+
+  if (clashing || (fight.status === 'Generating' && !fight.decided)) {
+    return (
+      <div className="round-body">
+        <Clash fight={fight} />
       </div>
     )
   }
@@ -73,10 +176,19 @@ export function FightBody({ room, round, actions }: TournamentBodyProps) {
             <p className="muted">The host can have another go.</p>
           )}
         </div>
-      ) : fight.status === 'Generating' ? (
-        <p className="waiting muted">
-          The commentator is warming up <Dots />
-        </p>
+      ) : fight.votesExpected === 0 ? (
+        <div className="reveal-stage">
+          <p className="muted centered-text">Nobody is left to vote, so the AI is the judge.</p>
+          {room.youAreHost ? (
+            <button type="button" className="primary" onClick={actions.hostSkip}>
+              Reveal the winner
+            </button>
+          ) : (
+            <p className="waiting muted">
+              Read it out — the host reveals the winner <Dots />
+            </p>
+          )}
+        </div>
       ) : (
         <p className="waiting muted">
           {fight.youAreFighting
@@ -173,6 +285,7 @@ function FightResult({ room, fight, actions }: { room: RoomState; fight: FightVi
 
   let how: string
   if (fight.story === null) how = 'No fight was written, so a coin decided it.'
+  else if (fight.votesExpected === 0 && fight.aiPickId !== null) how = 'Judged by the AI.'
   else if (fight.tieBreak && fight.aiPickId !== null) how = 'The vote was tied, so the AI’s pick decides.'
   else if (fight.tieBreak) how = 'The vote was tied and the AI had no pick, so a coin decided it.'
   else how = `The room has spoken, ${fight.votesA ?? 0}–${fight.votesB ?? 0}.`
@@ -204,57 +317,6 @@ function FightResult({ room, fight, actions }: { room: RoomState; fight: FightVi
         </p>
       )}
     </div>
-  )
-}
-
-// --- the bracket ---------------------------------------------------------
-
-export function Bracket({ tournament }: { tournament: TournamentView }) {
-  if (tournament.bracket.length === 0) return null
-
-  return (
-    <section className="bracket-wrap">
-      <h2 className="section-title">Bracket</h2>
-      <div className="bracket">
-        {tournament.bracket.map((r) => (
-          <div key={r.name} className="bracket-round">
-            <span className="clue-label">{r.name}</span>
-            {r.matches.map((m, i) => (
-              <MatchBox key={i} match={m} />
-            ))}
-          </div>
-        ))}
-        {tournament.thirdPlace && (
-          <div className="bracket-round">
-            <span className="clue-label">Third place</span>
-            <MatchBox match={tournament.thirdPlace} />
-          </div>
-        )}
-      </div>
-    </section>
-  )
-}
-
-function MatchBox({ match }: { match: BracketMatch }) {
-  return (
-    <div className={['bracket-match', match.isCurrent ? 'current' : ''].filter(Boolean).join(' ')}>
-      <SideLine side={match.a} match={match} />
-      <SideLine side={match.b} match={match} />
-    </div>
-  )
-}
-
-function SideLine({ side, match }: { side: BracketSide; match: BracketMatch }) {
-  if (!side.known) return <span className="bracket-side tbd">—</span>
-  if (side.playerId === null) return <span className="bracket-side bye">bye</span>
-
-  const won = match.decided && match.winnerId === side.playerId
-  const lost = match.decided && !won
-  return (
-    <span className={['bracket-side', won ? 'won' : '', lost ? 'lost' : ''].filter(Boolean).join(' ')}>
-      {side.name}
-      {won && match.walkover && <span className="muted"> · through</span>}
-    </span>
   )
 }
 
@@ -368,6 +430,8 @@ export function MedalTable({ room, actions }: { room: RoomState; actions: Prompt
           </ul>
         </section>
       )}
+
+      <Gallery room={room} />
 
       {room.youAreHost ? (
         <button type="button" className="primary" onClick={actions.playAgain}>

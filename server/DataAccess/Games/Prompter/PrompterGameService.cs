@@ -15,7 +15,14 @@ public sealed partial class PrompterGameService(
     PrompterRepository repository,
     IPrompterGenerationQueue queue) : IGameRules
 {
+    /// <summary>FFA needs someone else to vote for.</summary>
     public const int MinPlayers = 3;
+
+    /// <summary>A tournament can be a single fight, with the AI as the judge.</summary>
+    public const int MinTournamentPlayers = 2;
+
+    public static int MinPlayersFor(PrompterMode mode) =>
+        mode == PrompterMode.Tournament ? MinTournamentPlayers : MinPlayers;
     public const int MinRounds = 1;
     public const int MaxRounds = 10;
     public const int DefaultRounds = 3;
@@ -49,6 +56,12 @@ public sealed partial class PrompterGameService(
             state.Round = await repository.LoadRoundAsync(connection, transaction, room.Code, room.CurrentRound);
             if (state.Round is { } round)
             {
+                // Finished: the round is only looked back on, so it keeps everyone in it.
+                if (room.Phase is RoomPhase.Playing or RoomPhase.Reveal)
+                {
+                    ApplyDepartures(room, round);
+                }
+
                 await GiveUpOnLostGenerationsAsync(connection, transaction, round);
                 await GiveUpOnLostFightsAsync(connection, transaction, round);
             }
@@ -78,13 +91,12 @@ public sealed partial class PrompterGameService(
             return;
         }
 
-        // The database already dropped their entry and votes, and any vote cast for them — those
-        // voters get to vote again.
-        round.Entries.RemoveAll(e => e.PlayerId == leaving.Id);
+        // Their entry stays on record (see ApplyDepartures) but is out of the game. The database
+        // already dropped their votes, and any vote cast for them — those voters vote again.
+        Depart(round, leaving.Id);
         round.Votes.RemoveAll(v => v.VoterId == leaving.Id || v.TargetId == leaving.Id);
-        ForgetInBracket(round, leaving.Id);
 
-        if (room.InProgress && room.Players.Count < MinPlayers)
+        if (room.InProgress && room.Players.Count < MinPlayersFor(state.Mode))
         {
             await ResetToLobbyAsync(connection, transaction, room, state);
             return;
@@ -143,9 +155,10 @@ public sealed partial class PrompterGameService(
     public Task<GameResult> StartGameAsync(string connectionId) =>
         sessions.AsHostInLobby(connectionId, async (connection, transaction, room, _) =>
         {
-            if (room.Players.Count < MinPlayers)
+            var minimum = MinPlayersFor(StateOf(room).Mode);
+            if (room.Players.Count < minimum)
             {
-                return GameResult.Fail($"You need at least {MinPlayers} players.");
+                return GameResult.Fail($"You need at least {minimum} players.");
             }
 
             if (room.Players.FirstOrDefault(p => !p.IsConnected) is { } away)
@@ -186,6 +199,7 @@ public sealed partial class PrompterGameService(
                 {
                     Id = 0,
                     PlayerId = me.Id,
+                    PlayerName = me.Name,
                     Answer1 = answers[0],
                     Answer2 = answers[1],
                     Answer3 = answers[2],
@@ -420,8 +434,38 @@ public sealed partial class PrompterGameService(
                 return GameResult.Fail("Only the presenter or the host can move on.");
             }
 
+            if (!current.Shown && current.PlayerId == me.Id)
+            {
+                return GameResult.Fail("Show it to everyone first.");
+            }
+
             await FinishPresentationAsync(connection, transaction, room, state, current);
             await rooms.SaveRoomAsync(connection, transaction, room);
+            return GameResult.Success(room);
+        });
+
+    /// <summary>The presenter takes their idea out from behind its intro card, for everyone at once.</summary>
+    public Task<GameResult> ShowPresentationAsync(string connectionId) =>
+        sessions.InRoomAsync(connectionId, async (connection, transaction, room, me) =>
+        {
+            var round = StateOf(room).Round;
+            if (room.Phase != RoomPhase.Playing || round?.CurrentPresentation is not { } current)
+            {
+                return GameResult.Fail("Nobody is presenting right now.");
+            }
+
+            if (current.PlayerId != me.Id && !room.IsHost(me))
+            {
+                return GameResult.Fail("Only the presenter or the host can show it.");
+            }
+
+            if (current.Shown)
+            {
+                return GameResult.Fail("It is already on screen.");
+            }
+
+            current.Shown = true;
+            await repository.SaveEntryAsync(connection, transaction, current);
             return GameResult.Success(room);
         });
 
@@ -490,6 +534,13 @@ public sealed partial class PrompterGameService(
                     break;
 
                 case PrompterStage.Fighting:
+                    // On the bracket overview, skipping just starts the round.
+                    if (InOverview(round))
+                    {
+                        await PassOverviewAsync(connection, transaction, round);
+                        break;
+                    }
+
                     if (PrompterBracket.Current(round) is not { Decided: false } fight)
                     {
                         return GameResult.Fail("This fight is already decided. Move on to the next one.");
@@ -790,6 +841,7 @@ public sealed partial class PrompterGameService(
     {
         Id = id,
         PlayerId = entry.PlayerId,
+        PlayerName = entry.PlayerName,
         Answer1 = entry.Answer1,
         Answer2 = entry.Answer2,
         Answer3 = entry.Answer3,

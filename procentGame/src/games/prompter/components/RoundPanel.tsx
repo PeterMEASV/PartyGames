@@ -308,10 +308,15 @@ function LockedInBody({ round }: { round: RoundView }) {
 // --- presenting -------------------------------------------------------
 
 function PresentingBody({ round, actions }: { round: RoundView; actions: PrompterActions }) {
-  const presenter = round.presenter
-  if (presenter === null) return null
+  const intro = round.presenterIntro
+  if (intro === null) return null
 
   const yours = round.yourStatus === 'Presenting'
+  const presenter = round.presenter
+  if (presenter === null || !intro.shown) {
+    return <PresenterIntroCard key={intro.playerId} round={round} actions={actions} yours={yours} />
+  }
+
   const last = round.presenterNumber >= round.presenterCount
 
   return (
@@ -344,6 +349,37 @@ function PresentingBody({ round, actions }: { round: RoundView; actions: Prompte
       ) : (
         <p className="waiting muted">
           {presenter.playerName} moves on when they are done <Dots />
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** "Ada's idea", up on everyone's screen until Ada is ready to show it. */
+function PresenterIntroCard({ round, actions, yours }: { round: RoundView; actions: PrompterActions; yours: boolean }) {
+  const intro = round.presenterIntro!
+  const thing = round.mode === 'Tournament' ? 'fighter' : 'idea'
+
+  return (
+    <div className="round-body">
+      <div className="presenter-intro">
+        <span className="clue-label">
+          {round.presenterNumber} of {round.presenterCount}
+        </span>
+        <h2 className="presenter-intro-title">{yours ? `Your ${thing}` : `${intro.playerName}'s ${thing}`}</h2>
+        <span className="muted">{round.theme}</span>
+      </div>
+
+      {yours ? (
+        <>
+          <p className="muted centered-text">Everyone is watching. Show it when you are ready.</p>
+          <button type="button" className="primary" onClick={actions.showPresentation}>
+            Show it
+          </button>
+        </>
+      ) : (
+        <p className="waiting muted">
+          Waiting for {intro.playerName} to show it <Dots />
         </p>
       )}
     </div>
@@ -490,7 +526,7 @@ function HostControls({ round, actions }: { round: RoundView; actions: PrompterA
       break
     case 'Presenting':
       if (round.yourStatus === 'Presenting') return null
-      label = `Skip ${round.presenter?.playerName ?? 'the presenter'}`
+      label = `Skip ${round.presenterIntro?.playerName ?? 'the presenter'}`
       explain =
         round.mode === 'Tournament'
           ? 'Moves on to the next presenter. Their fighter still fights.'
@@ -498,7 +534,8 @@ function HostControls({ round, actions }: { round: RoundView; actions: PrompterA
       break
     case 'Fighting': {
       const fight = round.tournament?.fight
-      if (!fight || fight.decided) return null
+      // Nobody to vote: the fight's own "Reveal the winner" button is the way on.
+      if (!fight || fight.decided || (fight.status === 'Ready' && fight.votesExpected === 0)) return null
       if (fight.status === 'Ready') {
         label = 'Close the vote'
         explain = "Anyone who has not voted sits this fight out. A tied vote goes to the AI's pick."

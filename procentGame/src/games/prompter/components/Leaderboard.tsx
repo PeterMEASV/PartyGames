@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { Gallery } from './Gallery.tsx'
 import { MedalTable } from './TournamentPanel.tsx'
 import { Count } from '../../../shared/Count.tsx'
 import type { RoomState } from '../game/types.ts'
@@ -46,6 +47,8 @@ export function Leaderboard({ room, actions }: LeaderboardProps) {
           </li>
         ))}
       </ol>
+
+      <Gallery room={room} />
 
       {room.youAreHost ? (
         <button type="button" className="primary" onClick={actions.playAgain}>

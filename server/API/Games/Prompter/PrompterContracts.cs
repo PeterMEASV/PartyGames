@@ -55,6 +55,8 @@ public sealed record ResultDto(
     bool IsWinner,
     IReadOnlyList<string> VotedBy);
 
+public sealed record PresenterIntroDto(Guid PlayerId, string PlayerName, bool IsYou, bool Shown);
+
 public sealed record RoundDto(
     int Number,
     // 'Ffa' | 'Tournament' — the mode this round started in.
@@ -68,7 +70,9 @@ public sealed record RoundDto(
     MyEntryDto? YourEntry,
     int LockedIn,
     int Players,
-    // Presenting: who is on, and where we are in the running order.
+    // Presenting: who is on, and where we are in the running order. The idea itself (Presenter)
+    // only once they have taken it out from behind the intro card; until then, just who.
+    PresenterIntroDto? PresenterIntro,
     IdeaDto? Presenter,
     int PresenterNumber,
     int PresenterCount,
@@ -112,7 +116,15 @@ public sealed record RoomStateDto(
     IReadOnlyList<LeaderboardEntryDto>? Leaderboard,
     // Tournament, finished only.
     IReadOnlyList<MedalEntryDto>? Medals,
-    IReadOnlyList<ChampionDto>? Champions);
+    IReadOnlyList<ChampionDto>? Champions,
+    // Finished only: every round of the game, for looking back at everything that was made.
+    IReadOnlyList<GalleryRoundDto>? Gallery);
+
+/// <summary>
+/// One round, looked back on. FFA: every idea that went up on screen. Tournament: the bracket,
+/// with every fight to open (TournamentDto.Recaps), and every fighter.
+/// </summary>
+public sealed record GalleryRoundDto(int Number, string Mode, string Theme, IReadOnlyList<IdeaDto> Ideas, TournamentDto? Tournament);
 
 /// <summary>The strings in <see cref="RoundDto.YourStatus"/>. Mirrored in the client's types.</summary>
 public static class RoundStatus
@@ -174,7 +186,7 @@ public static class PrompterStateMapper
             room.CurrentRound,
             YouAreHost: room.IsHost(me),
             YourId: me.Id,
-            PrompterGameService.MinPlayers,
+            PrompterGameService.MinPlayersFor(state.Mode),
             Room.MaxPlayers,
             PrompterGameService.MinRounds,
             PrompterGameService.MaxRounds,
@@ -187,14 +199,28 @@ public static class PrompterStateMapper
             round is null ? null : MapRound(room, round, me),
             finished && !tournament ? Leaderboard(room, state, me) : null,
             finished && tournament ? PrompterTournamentMapper.MedalTable(room, state, me) : null,
-            finished && tournament ? PrompterTournamentMapper.Champions(room, state) : null);
+            finished && tournament ? PrompterTournamentMapper.Champions(state) : null,
+            finished ? state.History.Select(r => MapGalleryRound(room, r, me)).ToList() : null);
+    }
+
+    private static GalleryRoundDto MapGalleryRound(Room room, PrompterRound round, Player me)
+    {
+        var tournament = round.Mode == PrompterMode.Tournament;
+        return new GalleryRoundDto(
+            round.Number,
+            round.Mode.ToString(),
+            round.ThemeTitle,
+            tournament ? [] : round.Lineup.Select(e => MapIdea(room, e, me)).ToList(),
+            tournament ? PrompterTournamentMapper.Map(room, round, me, revealed: true) : null);
     }
 
     private static bool IsDone(PrompterRound round, Guid playerId) => round.Stage switch
     {
         PrompterStage.Creating => round.EntryBy(playerId) is { Locked: true },
         PrompterStage.Presenting => round.CurrentPresentation?.PlayerId != playerId,
-        PrompterStage.Fighting => PrompterBracket.Current(round) is not { } fight || !PrompterGameService.OwesFightVote(fight, playerId),
+        PrompterStage.Fighting => PrompterGameService.InOverview(round)
+            || PrompterBracket.Current(round) is not { } fight
+            || !PrompterGameService.OwesFightVote(fight, playerId),
         _ => !PrompterGameService.OwesVote(round, playerId),
     };
 
@@ -236,7 +262,10 @@ public static class PrompterStateMapper
             YourEntry: round.Stage == PrompterStage.Creating && !revealed && myEntry is not null ? MapMyEntry(myEntry) : null,
             LockedIn: round.Entries.Count(e => e.Locked),
             Players: room.Players.Count,
-            Presenter: current is null ? null : MapIdea(room, current, me),
+            PresenterIntro: current is null
+                ? null
+                : new PresenterIntroDto(current.PlayerId, NameOf(room, round, current.PlayerId), current.PlayerId == me.Id, current.Shown),
+            Presenter: current is { Shown: true } ? MapIdea(room, current, me) : null,
             PresenterNumber: current is null ? 0 : lineup.IndexOf(current) + 1,
             PresenterCount: lineup.Count,
             Ideas: showLineup ? lineup.Select(e => MapIdea(room, e, me)).ToList() : null,
@@ -245,7 +274,7 @@ public static class PrompterStateMapper
             VotesExpected: round.Votes.Count + room.Players.Count(p => PrompterGameService.OwesVote(round, p.Id)),
             AwaitingAbsent: awaitingAbsent,
             Results: outcome is null ? null : MapResults(room, round, lineup, outcome, me),
-            WinnerName: outcome?.Winner is { } winner ? NameOf(room, winner) : null,
+            WinnerName: outcome?.Winner is { } winner ? NameOf(room, round, winner) : null,
             Tournament: showBracket ? PrompterTournamentMapper.Map(room, round, me, revealed) : null);
     }
 
@@ -281,7 +310,7 @@ public static class PrompterStateMapper
     private static IdeaDto MapIdea(Room room, PrompterEntry entry, Player me) =>
         new(
             entry.PlayerId,
-            NameOf(room, entry.PlayerId),
+            room.ById(entry.PlayerId)?.Name ?? entry.PlayerName ?? "Someone who left",
             IsYou: entry.PlayerId == me.Id,
             entry.Answers,
             entry.Title ?? "",
@@ -298,7 +327,7 @@ public static class PrompterStateMapper
         lineup
             .Select(e => new ResultDto(
                 e.PlayerId,
-                NameOf(room, e.PlayerId),
+                NameOf(room, round, e.PlayerId),
                 IsYou: e.PlayerId == me.Id,
                 e.Title ?? "",
                 ImageUrl(e),
@@ -307,7 +336,7 @@ public static class PrompterStateMapper
                 IsWinner: outcome.Winner == e.PlayerId,
                 VotedBy: round.Votes
                     .Where(v => v.TargetId == e.PlayerId)
-                    .Select(v => NameOf(room, v.VoterId))
+                    .Select(v => NameOf(room, round, v.VoterId))
                     .OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase)
                     .ToList()))
             .OrderByDescending(r => r.Points)
@@ -345,5 +374,6 @@ public static class PrompterStateMapper
     private static string? ImageUrl(PrompterEntry entry) =>
         entry.ImageId is { } id ? $"{ImageRoute}/{id}" : null;
 
-    private static string NameOf(Room room, Guid playerId) => room.ById(playerId)?.Name ?? "Someone who left";
+    private static string NameOf(Room room, PrompterRound round, Guid playerId) =>
+        room.ById(playerId)?.Name ?? round.NameOf(playerId) ?? "Someone who left";
 }

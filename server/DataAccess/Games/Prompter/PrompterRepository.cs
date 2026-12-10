@@ -30,7 +30,8 @@ public sealed class PrompterRepository(Database database)
                    question_2   as Question2,
                    question_3   as Question3,
                    stage        as Stage,
-                   mode         as Mode
+                   mode         as Mode,
+                   bracket_shown as BracketShown
             from prompter_rounds
             where room_code = @roomCode and round_number = @number
             """,
@@ -71,6 +72,7 @@ public sealed class PrompterRepository(Database database)
             Questions = [row.Question1, row.Question2, row.Question3],
             Mode = Enum.Parse<PrompterMode>(row.Mode),
             Stage = Enum.Parse<PrompterStage>(row.Stage),
+            BracketShown = row.BracketShown,
             Entries = entries.Select(ToEntry).ToList(),
             Votes = votes
                 .Select(v => new PrompterVote { Id = v.Id, VoterId = v.VoterId, TargetId = v.TargetId })
@@ -184,6 +186,12 @@ public sealed class PrompterRepository(Database database)
             },
             transaction));
 
+    public Task SaveBracketShownAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, PrompterRound round) =>
+        connection.ExecuteAsync(new CommandDefinition(
+            "update prompter_rounds set bracket_shown = @BracketShown where id = @Id",
+            new { round.BracketShown, round.Id },
+            transaction));
+
     public Task SaveStageAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, PrompterRound round) =>
         connection.ExecuteAsync(new CommandDefinition(
             "update prompter_rounds set stage = @stage where id = @Id",
@@ -194,10 +202,15 @@ public sealed class PrompterRepository(Database database)
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long roundId,
-        Guid? winnerId) =>
+        Guid? winnerId,
+        string? winnerName = null) =>
         connection.ExecuteAsync(new CommandDefinition(
-            "update prompter_rounds set completed_at = now(), winner_id = @winnerId where id = @roundId",
-            new { roundId, winnerId },
+            """
+            update prompter_rounds
+            set completed_at = now(), winner_id = @winnerId, winner_name = @winnerName
+            where id = @roundId
+            """,
+            new { roundId, winnerId, winnerName },
             transaction));
 
     public Task DeleteRoundsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string roomCode) =>
@@ -215,9 +228,9 @@ public sealed class PrompterRepository(Database database)
         PrompterEntry entry) =>
         connection.ExecuteScalarAsync<long>(new CommandDefinition(
             """
-            insert into prompter_entries (round_id, player_id, answer_1, answer_2, answer_3,
+            insert into prompter_entries (round_id, player_id, player_name, answer_1, answer_2, answer_3,
                                           status, pending_kind, generation, generation_started_at)
-            values (@roundId, @PlayerId, @Answer1, @Answer2, @Answer3,
+            values (@roundId, @PlayerId, @PlayerName, @Answer1, @Answer2, @Answer3,
                     @status, @kind, @Generation, @GenerationStartedAt)
             returning id
             """,
@@ -225,6 +238,7 @@ public sealed class PrompterRepository(Database database)
             {
                 roundId,
                 entry.PlayerId,
+                entry.PlayerName,
                 entry.Answer1,
                 entry.Answer2,
                 entry.Answer3,
@@ -256,6 +270,7 @@ public sealed class PrompterRepository(Database database)
                 previous_idea         = @PreviousIdea,
                 failure               = @Failure,
                 present_order         = @PresentOrder,
+                shown                 = @Shown,
                 presented             = @Presented
             where id = @Id
             """,
@@ -277,6 +292,7 @@ public sealed class PrompterRepository(Database database)
                 entry.PreviousIdea,
                 entry.Failure,
                 entry.PresentOrder,
+                entry.Shown,
                 entry.Presented,
                 entry.Id,
             },
@@ -400,11 +416,12 @@ public sealed class PrompterRepository(Database database)
                 story                 = @Story,
                 image_prompt          = @ImagePrompt,
                 image_id              = @ImageId,
-                ai_pick               = @AiPick,
+                -- Blank only when that player has since left: keep them on the record.
+                ai_pick               = coalesce(@AiPick, ai_pick),
                 verdict               = @Verdict,
                 failure               = @Failure,
                 decided               = @Decided,
-                winner_id             = @WinnerId,
+                winner_id             = coalesce(@WinnerId, winner_id),
                 closed                = @Closed
             where id = @Id
             """,
@@ -472,6 +489,21 @@ public sealed class PrompterRepository(Database database)
             new { roomCode },
             transaction));
 
+    public Task<IEnumerable<PrompterChampion>> LoadChampionsAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string roomCode) =>
+        connection.QueryAsync<PrompterChampion>(new CommandDefinition(
+            """
+            select round_number as RoundNumber, theme_title as Theme, winner_name as Name
+            from prompter_rounds
+            where room_code = @roomCode and mode = 'Tournament'
+              and completed_at is not null and winner_name is not null
+            order by round_number
+            """,
+            new { roomCode },
+            transaction));
+
     // --- leaderboard --------------------------------------------------
 
     public Task<IEnumerable<PrompterTally>> LoadTalliesAsync(
@@ -498,6 +530,7 @@ public sealed class PrompterRepository(Database database)
         """
         id                    as Id,
         player_id             as PlayerId,
+        player_name           as PlayerName,
         answer_1              as Answer1,
         answer_2              as Answer2,
         answer_3              as Answer3,
@@ -514,6 +547,7 @@ public sealed class PrompterRepository(Database database)
         previous_idea         as PreviousIdea,
         failure               as Failure,
         present_order         as PresentOrder,
+        shown                 as Shown,
         presented             as Presented
         """;
 
@@ -521,6 +555,7 @@ public sealed class PrompterRepository(Database database)
     {
         Id = row.Id,
         PlayerId = row.PlayerId,
+        PlayerName = row.PlayerName,
         Answer1 = row.Answer1,
         Answer2 = row.Answer2,
         Answer3 = row.Answer3,
@@ -537,6 +572,7 @@ public sealed class PrompterRepository(Database database)
         PreviousIdea = row.PreviousIdea,
         Failure = row.Failure,
         PresentOrder = row.PresentOrder,
+        Shown = row.Shown,
         Presented = row.Presented,
     };
 
@@ -549,7 +585,8 @@ public sealed class PrompterRepository(Database database)
         string Question2,
         string Question3,
         string Stage,
-        string Mode);
+        string Mode,
+        int BracketShown);
 
     private sealed record SeedRow(int Slot, Guid? PlayerId);
 
@@ -631,6 +668,7 @@ public sealed class PrompterRepository(Database database)
     {
         public long Id { get; init; }
         public Guid PlayerId { get; init; }
+        public string? PlayerName { get; init; }
         public string Answer1 { get; init; } = "";
         public string Answer2 { get; init; } = "";
         public string Answer3 { get; init; } = "";
@@ -647,6 +685,7 @@ public sealed class PrompterRepository(Database database)
         public string? PreviousIdea { get; init; }
         public string? Failure { get; init; }
         public int? PresentOrder { get; init; }
+        public bool Shown { get; init; }
         public bool Presented { get; init; }
     }
 
